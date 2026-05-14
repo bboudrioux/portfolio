@@ -1,0 +1,18 @@
+---
+# creativebrain.fr — provision & deploy (idempotent: safe to re-run)
+# Usage: ansible-playbook playbooks/deploy.yml --extra-vars "@secrets.yml"
+#
+# Required secrets (see secrets.yml.example):
+#   docker_registry_user / docker_registry_password
+
+- name: creativebrain — provision & deploy
+  hosts: production
+  become: true
+  gather_facts: true
+
+  roles:
+    - system    # apt packages, UFW, certbot webroot dir
+    - docker    # Docker CE, Swarm init, overlay network
+    - nginx     # nginx install + HTTP config
+    - certbot   # Let's Encrypt cert (skipped if already exists)
+    - apps      # build image + push to GHCR + stack deploy + nginx update

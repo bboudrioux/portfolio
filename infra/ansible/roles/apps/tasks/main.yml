@@ -1,0 +1,160 @@
+---
+- name: Create app directory
+  file:
+    path: "{{ app_dir }}"
+    state: directory
+    mode: '0750'
+
+# ── Port allocation (once — persisted in ports.yml) ───────────────────────────
+- name: Check if port allocation exists
+  stat:
+    path: "{{ app_dir }}/ports.yml"
+  register: ports_file_stat
+
+- name: Read existing port allocation
+  slurp:
+    src: "{{ app_dir }}/ports.yml"
+  register: ports_file_content
+  when: ports_file_stat.stat.exists
+
+- name: Set port fact from existing allocation
+  set_fact:
+    creativebrain_port: "{{ (ports_file_content.content | b64decode | from_yaml).creativebrain_port }}"
+  when: ports_file_stat.stat.exists
+
+- name: Scan used TCP ports on host
+  shell: ss -tlnp 2>/dev/null | awk 'NR>1{print $4}' | grep -oE '[0-9]+$' | sort -un
+  register: used_ports_raw
+  when: not ports_file_stat.stat.exists
+  changed_when: false
+
+- name: Allocate one free port in range {{ port_range_start }}-{{ port_range_end }}
+  shell: |
+    used="{{ used_ports_raw.stdout_lines | join(' ') }}"
+    for p in $(seq {{ port_range_start }} {{ port_range_end }}); do
+      if ! echo " $used " | grep -qw "$p"; then
+        echo $p
+        break
+      fi
+    done
+  register: allocated_port_raw
+  when: not ports_file_stat.stat.exists
+  changed_when: false
+
+- name: Fail if no free port found
+  fail:
+    msg: "No free port found in range {{ port_range_start }}-{{ port_range_end }}"
+  when: not ports_file_stat.stat.exists and (allocated_port_raw.stdout | trim) == ''
+
+- name: Set port fact from fresh allocation
+  set_fact:
+    creativebrain_port: "{{ allocated_port_raw.stdout | trim }}"
+  when: not ports_file_stat.stat.exists
+
+- name: Persist port allocation
+  copy:
+    dest: "{{ app_dir }}/ports.yml"
+    content: |
+      creativebrain_port: {{ creativebrain_port }}
+    mode: '0600'
+  when: not ports_file_stat.stat.exists
+
+- name: Show allocated port
+  debug:
+    msg: "app=127.0.0.1:{{ creativebrain_port }}"
+
+# ── Build image on control machine ───────────────────────────────────────────
+- name: Log in to Docker registry (local)
+  shell: >
+    echo "{{ docker_registry_password }}" |
+    docker login {{ docker_registry }} -u "{{ docker_registry_user }}" --password-stdin
+  delegate_to: localhost
+  become: false
+  no_log: true
+  changed_when: false
+
+- name: Build Docker image
+  shell: >
+    docker build
+    -f {{ project_root }}/creativebrain/Dockerfile.prod
+    -t {{ docker_image }}:latest
+    {{ project_root }}/creativebrain
+  delegate_to: localhost
+  become: false
+  changed_when: true
+
+- name: Push image to registry
+  shell: docker push {{ docker_image }}:latest
+  delegate_to: localhost
+  become: false
+  changed_when: true
+
+# ── Registry login on VPS ─────────────────────────────────────────────────────
+- name: Log in to Docker registry (VPS)
+  shell: >
+    echo "{{ docker_registry_password }}" |
+    docker login {{ docker_registry }} -u "{{ docker_registry_user }}" --password-stdin
+  no_log: true
+  changed_when: false
+
+# ── Compose + deploy ──────────────────────────────────────────────────────────
+- name: Render docker-compose.yml
+  template:
+    src: docker-compose.yml.j2
+    dest: "{{ app_dir }}/docker-compose.yml"
+    mode: '0640'
+
+- name: Pull latest image
+  shell: "docker pull {{ docker_image }}:latest"
+  changed_when: true
+
+- name: Deploy stack
+  block:
+    - name: Try stack deploy
+      shell: >
+        docker stack deploy
+        --with-registry-auth
+        --resolve-image always
+        --prune
+        -c {{ app_dir }}/docker-compose.yml
+        {{ app_name }}
+      changed_when: true
+  rescue:
+    - name: Remove stack on irrecoverable error
+      shell: "docker stack rm {{ app_name }}"
+      changed_when: true
+      failed_when: false
+
+    - name: Wait for stack removal to complete
+      shell: "docker stack ls --format '{% raw %}{{.Name}}{% endraw %}' | grep -q '^{{ app_name }}$'"
+      register: stack_check
+      until: stack_check.rc != 0
+      retries: 12
+      delay: 5
+      failed_when: false
+      changed_when: false
+
+    - name: Redeploy stack after cleanup
+      shell: >
+        docker stack deploy
+        --with-registry-auth
+        --resolve-image always
+        --prune
+        -c {{ app_dir }}/docker-compose.yml
+        {{ app_name }}
+      changed_when: true
+
+# ── Nginx upstream ────────────────────────────────────────────────────────────
+- name: Check SSL certificate
+  stat:
+    path: "/etc/letsencrypt/live/{{ domain }}/fullchain.pem"
+  register: ssl_cert_stat
+
+- name: Set ssl_cert_exists fact
+  set_fact:
+    ssl_cert_exists: "{{ ssl_cert_stat.stat.exists }}"
+
+- name: Update nginx upstream config
+  include_role:
+    name: nginx
+    tasks_from: update_config.yml

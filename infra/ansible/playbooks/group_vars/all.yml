@@ -1,0 +1,20 @@
+---
+app_name: creativebrain
+app_dir: /opt/creativebrain
+
+docker_registry: ghcr.io
+docker_image: ghcr.io/bboudrioux/creativebrain
+
+domain: creativebrain.fr
+domain_www: www.creativebrain.fr
+
+# Port range isolated from datashare (8200-8300)
+port_range_start: 8100
+port_range_end: 8199
+
+certbot_email: bboudrioux@gmail.com
+nginx_conf_dir: /etc/nginx/conf.d
+certbot_webroot: /var/www/certbot
+
+# playbook_dir = infra/ansible/playbooks → ../../.. = porfolio root
+project_root: "{{ playbook_dir }}/../../.."

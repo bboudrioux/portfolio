@@ -1,0 +1,16 @@
+---
+- name: Deploy creativebrain.conf to nginx conf.d
+  template:
+    src: creativebrain.conf.j2
+    dest: "{{ nginx_conf_dir }}/creativebrain.conf"
+    owner: root
+    group: root
+    mode: '0644'
+  notify: reload nginx
+
+- name: Test nginx configuration
+  command: nginx -t
+  changed_when: false
+
+- name: Flush handlers (reload nginx if config changed)
+  meta: flush_handlers

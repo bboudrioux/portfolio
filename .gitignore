@@ -1,0 +1,10 @@
+infra/ansible/secrets.yml
+
+# Local Claude config
+CLAUDE.md
+
+# Next.js
+creativebrain/.next/
+creativebrain/node_modules/
+creativebrain/.env*.local
+creativebrain/tsconfig.tsbuildinfo
